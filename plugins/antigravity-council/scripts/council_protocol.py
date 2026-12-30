@@ -3,12 +3,26 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 from typing import Any
 
 from council_common import CouncilError, strict_json
 from council_policy import FULL_PERMISSION_MODE, INFRA_TOOLS, TOOLS, profile_name
 
 MAX_EVENT_BYTES = 32 * 1024 * 1024
+
+
+def shortfall(result: dict) -> str:
+    """Why a terminal result is not a complete answer; empty when it is."""
+    if result.get("status") != "SUCCESS":
+        return str(result.get("error") or f"terminal status {result.get('status')}")
+    if result.get("error"):
+        return str(result["error"])
+    if result.get("finished_reason"):
+        # A turn cut by --print-timeout still says SUCCESS and exits 0 (observed on 1.6.6).
+        return f"turn ended early ({result['finished_reason']}); the response is partial"
+    text = result.get("response")
+    return "" if isinstance(text, str) and text.strip() else "empty terminal response"
 
 
 @dataclass
@@ -165,16 +179,11 @@ class Stream:
         if returncode != 0:
             return False, str(self.result.get("error") or f"agy exited {returncode}")
         for index, result in enumerate(self.results):
-            label = "self-verification turn: " if index else ""
-            if result.get("status") != "SUCCESS":
-                return False, label + str(result.get("error") or f"terminal status {result.get('status')}")
-            if self.init is None:
-                return False, "SUCCESS without a validated init event"
-            if result.get("error"):
-                return False, label + str(result["error"])
-            text = result.get("response")
-            if not isinstance(text, str) or not text.strip():
-                return False, label + "empty terminal response"
+            why = shortfall(result)
+            if why:
+                return False, ("self-verification turn: " if index else "") + why
+        if self.init is None:
+            return False, "SUCCESS without a validated init event"
         return True, ""
 
 
@@ -193,9 +202,10 @@ def classify(error: str, status: str | None = None) -> str:
         return "quota"
     if any(s in lower for s in ("invalid model selection", "unknown model", "model not found", "not recognized as a known model", "unsupported model")):
         return "model-rejected"
-    if any(s in lower for s in ("conversation not found", "unknown conversation", "conversation does not exist")):
+    if "ended early (print_timeout)" in lower:
+        return "timeout"
+    if re.search(r'conversation (?:"[^"]*" )?not found|unknown conversation|conversation does not exist', lower):
         return "stale-session"
-    import re
     if re.search(r"\b(?:http|status(?: code)?)\s*[:=]?\s*(?:429|5\d\d)\b", lower) or "too many requests" in lower:
         return "transient"
     if "permission" in lower or "denied" in lower:

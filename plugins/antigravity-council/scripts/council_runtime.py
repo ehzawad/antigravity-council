@@ -17,7 +17,7 @@ from council_common import (CouncilError, SESSION_RE, digest, now, open_lock, pr
                             read_json, state_root, write_json)
 from council_models import provider_check
 from council_policy import FULL_SETTINGS, check_profiles, profile_name, restricted_settings
-from council_protocol import Stream, classify, user_message
+from council_protocol import Stream, classify, shortfall, user_message
 
 
 class Attempt:
@@ -83,16 +83,18 @@ def argv_for(binary: str, role: dict, config: dict, sid: str | None, run_dir: Pa
         return args
     if role["access"] != "read":
         args += ["--mode", "accept-edits"]
-    if role["access"] == "execute":
+    if role["access"] in {"read", "execute"}:
         args += ["--sandbox"]
-        if config.get("unrestricted_shell"):
+        if role["access"] == "execute" and config.get("unrestricted_shell"):
             args += ["--dangerously-skip-permissions"]
-    # Restricted roles: deny rules on the skill folders (and, for a sandboxed executor,
-    # proceed-in-sandbox) as session-only settings.
+    # Restricted roles: deny rules on the skill folders (plus proceed-in-sandbox for a
+    # sandboxed shell, and no project writes for a read role) as session-only settings.
     from council_workspace import cwd_for
     places = {Path(config["cwd"]), Path(cwd_for(config.get("workspace_record"), role) or config["cwd"])}
     project_skills = [p / sub for p in sorted(places) for sub in (".agents/skills", ".agent/skills")]
-    settings = json.dumps(restricted_settings(role["access"], bool(config.get("unrestricted_shell")), project_skills),
+    read_only = sorted(places) + ([run_dir] if run_dir is not None else [])
+    settings = json.dumps(restricted_settings(role["access"], bool(config.get("unrestricted_shell")),
+                                              project_skills, read_only),
                           separators=(",", ":"), sort_keys=True)
     if run_dir is not None:
         # A private file keeps the user's own permission rules off the process command line
@@ -139,8 +141,9 @@ def prompt_for(role: dict, context: str, *, cwd: Path | None = None,
         "full": ("Full access: you may read and edit any file, run any command, and use the network and web "
                  "search without approval prompts. Other workers in this council may edit the same worktree "
                  "concurrently; re-read files before editing and keep changes scoped to your deliverable."),
-        "read": ("Read-only investigation. No file writes, shell execution, browser actuation, MCP calls, or "
-                 "skills (skill files are blocked for this role)."),
+        "read": ("Read-only investigation. Use your shell to list and search files, read git history, and run checks. "
+                 "It is sandboxed: no network, and the workspace and run directory cannot be written, so put scratch "
+                 "files in a temporary directory. No project edits, browser, MCP calls, or skills."),
         "write": ("You are the only restricted file writer in this council; full-access workers, if any, may also "
                   "edit files. Shell execution and skills are unavailable."),
         "execute": ("You are the only restricted writer/executor in this council; full-access workers, if any, may "
@@ -356,8 +359,7 @@ async def run_attempt(binary: str, role: dict, context: str, config: dict, sid: 
                     turn_settled.clear()
                 last = stream.results[-1] if len(stream.results) >= index else None
                 # Never continue a stream that ended or failed its audit.
-                if (stdout_closed or stream.init is None or last is None or last.get("status") != "SUCCESS" or last.get("error")
-                        or not str(last.get("response") or "").strip()):
+                if stdout_closed or stream.init is None or last is None or shortfall(last):
                     break
                 stream.prompts_sent += 1
                 update(role["id"], phase="self-verifying")
@@ -494,8 +496,8 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     continue
                 # Exception: a read-only worker that wandered outside the granted
                 # directories gets its turn killed by headless mode with an empty
-                # response. Its profile has only read/search tools, so replaying it
-                # cannot repeat a side effect even though tool steps were observed.
+                # response. It cannot write to the project or reach the network, so replaying
+                # it cannot repeat a side effect even though tool steps were observed.
                 # Retry once fresh with an explicit path-denial note.
                 if (count < 2 and role["access"] == "read" and attempt.failure_class == "permission"
                         and attempt.error == "empty terminal response"):
@@ -512,16 +514,13 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
             verify = turns_for(role, config) > 1
             draft = results[0].get("response", "") if verify and results else None
             response = result.get("response", "")
-            def usable(item: dict) -> bool:
-                return bool(item.get("status") == "SUCCESS" and not item.get("error")
-                            and str(item.get("response") or "").strip())
-            verified = bool(verify and len(results) >= 2 and usable(results[1]))
+            verified = bool(verify and len(results) >= 2 and not shortfall(results[1]))
             if verify and not succeeded:
                 if verified:
                     response = results[1].get("response", "")
                     warnings.append("verification turn completed, but the attempt failed afterwards; "
                                     "the response is the verified final report")
-                elif results and usable(results[0]):
+                elif results and not shortfall(results[0]):
                     response = draft or ""
                     warnings.append("verification turn did not complete; the response is the unverified first-turn draft")
             new_id = attempt.stream.conversation_id
@@ -557,7 +556,7 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     # completed | failed (turn one was usable, the check was not) | not-run (turn one
                     # failed, so no check was sent) | off (--no-verify-turn) | None (restricted role)
                     "verification_turn": ("completed" if verified else
-                                          ("failed" if results and usable(results[0]) else "not-run") if verify else
+                                          ("failed" if results and not shortfall(results[0]) else "not-run") if verify else
                                           "off" if role["access"] == "full" else None),
                     "verification_turn_completed": verified,
                     "turns_completed": sum(r.get("status") == "SUCCESS" for r in results),

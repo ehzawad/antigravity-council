@@ -1,15 +1,16 @@
 ---
-name: agc-read-844ac41cb54b
+name: agc-read-a3d4720cb231
 description: Capability-restricted Antigravity Council worker; the host supplies its task-specific role.
 tools:
   - find_by_name
   - grep_search
   - list_dir
   - read_file
+  - run_command
 mainAgent: true
 subagent: false
 model: inherit
-commandExecutionPolicy: off
+commandExecutionPolicy: sandbox
 inheritMcp: false
 mcpServers: []
 skills: []
