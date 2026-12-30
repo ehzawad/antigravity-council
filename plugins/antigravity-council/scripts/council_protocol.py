@@ -3,12 +3,44 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import re
 from typing import Any
 
 from council_common import CouncilError, strict_json
-from council_policy import FULL_PERMISSION_MODE, INFRA_TOOLS, STEP_TOOL_NAMES, TOOLS, profile_name
+from council_policy import FULL_PERMISSION_MODE, INFRA_TOOLS, TOOLS, profile_name
 
 MAX_EVENT_BYTES = 32 * 1024 * 1024
+
+
+def shortfall(result: dict) -> str:
+    """Why a terminal result is not a complete answer; empty when it is."""
+    if result.get("status") != "SUCCESS":
+        return str(result.get("error") or f"terminal status {result.get('status')}")
+    if result.get("error"):
+        return str(result["error"])
+    if result.get("finished_reason"):
+        # A turn cut by --print-timeout still says SUCCESS and exits 0 (observed on 1.6.6).
+        return f"turn ended early ({result['finished_reason']}); the response is partial"
+    text = result.get("response")
+    return "" if isinstance(text, str) and text.strip() else "empty terminal response"
+
+
+# Observed openings: "Waiting for the two audit subagents ...", "Received the report from
+# X; waiting for Y ...", "I have launched an adversarial review ...". Anything else stays.
+CHATTER = re.compile(r"(?:still )?waiting\b|(?:received\b|both\b)[^\n]*\bwaiting for\b|(?:i have|i've) (?:launched|started)\b", re.I | re.S)
+
+
+def without_chatter(response: str, messages: list[str]) -> str:
+    """Drop the progress notes that precede a report.
+
+    agy joins every message of a turn into the response. Only short leading messages that
+    read as waiting notes go, and only while another message follows; the raw log keeps all.
+    """
+    if "".join(messages).strip() != response.strip():
+        return response
+    while len(messages) > 1 and len(messages[0]) < 300 and CHATTER.match(messages[0].strip()):
+        messages = messages[1:]
+    return "".join(messages).strip()
 
 
 @dataclass
@@ -22,8 +54,10 @@ class Stream:
     # before it sends a full role's self-verification turn on the same stream.
     prompts_sent: int = 1
     inputs_since_result: int = 0
+    messages: dict = field(default_factory=dict)  # this turn's agent messages by step
     conversation_id: str | None = None
     unsafe_to_replay: bool = False
+    ran_command: bool = False
     tool_errors: list[str] = field(default_factory=list)
     audit_warnings: list[str] = field(default_factory=list)
     events: int = 0
@@ -81,11 +115,12 @@ class Stream:
             # Real agy reports its whole tool registry in init.tools, before the
             # profile's tool list is applied, so a superset is expected here. The
             # profile restriction itself is enforced by the CLI executor and
-            # observed per tool step below. Here, only confirm that every profile
-            # tool exists in this CLI's registry.
+            # observed per tool step below. agy also refuses to build an agent whose
+            # profile names a tool it lacks, so a name missing here is a relabelling:
+            # record it, never fail the role (1.6.6 relabelled three, which stopped every role).
             missing = TOOLS[self.role["access"]] - set(tools)
             if missing:
-                raise CouncilError("profile tools absent from this agy registry: " + ", ".join(sorted(missing)))
+                self.audit_warnings.append("profile tools this agy does not list: " + ", ".join(sorted(missing)))
             # Documented: permission_mode is always-proceed under --dangerously-skip-permissions.
             # Anything else means full access did not take effect (e.g. an admin policy).
             if self.role["access"] == "full" and init.get("permission_mode") != FULL_PERMISSION_MODE:
@@ -103,11 +138,15 @@ class Stream:
                 raise CouncilError("step_update before the next turn's user_input")
             if st == "user_input":
                 self.inputs_since_result += 1
+            if st == "agent_response" and isinstance(step.get("text_delta"), str):
+                key = step.get("step_index")
+                self.messages[key] = self.messages.get(key, "") + step["text_delta"]
             if st not in {"user_input", "agent_response", "checkpoint", "unknown"}:
                 self.unsafe_to_replay = True
             if st == "tool":
                 name = step.get("tool_name")
-                if STEP_TOOL_NAMES.get(name, name) not in TOOLS[self.role["access"]] | INFRA_TOOLS:
+                self.ran_command = self.ran_command or name == "run_command"
+                if name not in TOOLS[self.role["access"]] | INFRA_TOOLS:
                     if self.role["access"] != "full" or not isinstance(name, str) or not name:
                         raise CouncilError(f"worker attempted tool outside profile: {name!r}")
                     # Full roles have no capability boundary to defend: the CLI enforces
@@ -147,6 +186,10 @@ class Stream:
                 turns, before = result.get("num_turns"), previous.get("num_turns")
                 if isinstance(turns, int) and isinstance(before, int) and turns <= before:
                     raise CouncilError("later turn's result does not advance num_turns")
+            if isinstance(result.get("response"), str):
+                texts = [t for t in self.messages.values() if t.strip()]
+                result["response"] = without_chatter(result["response"], texts)
+            self.messages = {}
             self.result = result
             self.results.append(result)
             self.inputs_since_result = 0
@@ -164,16 +207,11 @@ class Stream:
         if returncode != 0:
             return False, str(self.result.get("error") or f"agy exited {returncode}")
         for index, result in enumerate(self.results):
-            label = "self-verification turn: " if index else ""
-            if result.get("status") != "SUCCESS":
-                return False, label + str(result.get("error") or f"terminal status {result.get('status')}")
-            if self.init is None:
-                return False, "SUCCESS without a validated init event"
-            if result.get("error"):
-                return False, label + str(result["error"])
-            text = result.get("response")
-            if not isinstance(text, str) or not text.strip():
-                return False, label + "empty terminal response"
+            why = shortfall(result)
+            if why:
+                return False, ("self-verification turn: " if index else "") + why
+        if self.init is None:
+            return False, "SUCCESS without a validated init event"
         return True, ""
 
 
@@ -192,9 +230,10 @@ def classify(error: str, status: str | None = None) -> str:
         return "quota"
     if any(s in lower for s in ("invalid model selection", "unknown model", "model not found", "not recognized as a known model", "unsupported model")):
         return "model-rejected"
-    if any(s in lower for s in ("conversation not found", "unknown conversation", "conversation does not exist")):
+    if "ended early (print_timeout)" in lower:
+        return "timeout"
+    if re.search(r'conversation (?:"[^"]*" )?not found|unknown conversation|conversation does not exist', lower):
         return "stale-session"
-    import re
     if re.search(r"\b(?:http|status(?: code)?)\s*[:=]?\s*(?:429|5\d\d)\b", lower) or "too many requests" in lower:
         return "transient"
     if "permission" in lower or "denied" in lower:

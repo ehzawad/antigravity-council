@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.2.0 (2026-12-31)
+
+Run `setup` once after updating: all four worker profiles changed.
+
+- **Works on agy 1.6.6.** agy renamed three file tools, and 1.1.0 then failed every role at startup. The profiles use the current names, and a renamed tool is now a warning.
+- **Workers question the request, not only the host.** Facts in the request (a cause, "nothing uses this") are claims to check. A worker says what should not be done and the smallest thing that would do, edits only when the task calls for it, and gives every listed claim a verdict: holds, fails, or not settled, with the check that would settle it.
+- **A narrower self-check.** The second turn reads the saved draft, tests the few claims that would change the next step, and uses one fresh subagent without polling.
+- **Read-only workers can search again.** Since agy 1.5.x they could only open files by path. They now have a sandboxed shell that cannot write to the project or reach the network.
+- **Unfinished work no longer counts as success.** An answer cut off by the timeout, and a self-check that never ran, now fail the role.
+- Reports no longer open with leaked progress notes. A missing saved conversation is recognised again under agy's current error text.
+
 ## 1.1.0 (2026-11-20)
 
 - **Councils work away from the user's tree.** `prepare --workspace` picks where: `auto` (default) gives a council with any role that can change files one shared git worktree, for roles building one change together; `per-role` gives each writing role its own worktree from the same starting snapshot, for separate or competing changes the host compares; `live` keeps the old behavior; read-only councils stay in the user's tree. Every workspace starts from a snapshot commit of exactly what the user sees (tracked files as on disk, including force-added ones, and untracked files that are not ignored), built with a temporary index so the user's index is never touched; a non-git folder gets a private repository in the council state directory.

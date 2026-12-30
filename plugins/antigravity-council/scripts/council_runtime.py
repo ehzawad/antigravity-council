@@ -13,11 +13,11 @@ import subprocess
 import time
 from typing import Callable
 
-from council_common import (CouncilError, SESSION_RE, digest, now, open_lock, private_dir,
+from council_common import (CouncilError, SESSION_RE, atomic_write, digest, now, open_lock, private_dir,
                             read_json, state_root, write_json)
 from council_models import provider_check
 from council_policy import FULL_SETTINGS, check_profiles, profile_name, restricted_settings
-from council_protocol import Stream, classify, user_message
+from council_protocol import Stream, classify, shortfall, user_message
 
 
 class Attempt:
@@ -83,46 +83,40 @@ def argv_for(binary: str, role: dict, config: dict, sid: str | None, run_dir: Pa
         return args
     if role["access"] != "read":
         args += ["--mode", "accept-edits"]
-    if role["access"] == "execute":
+    if role["access"] in {"read", "execute"}:
         args += ["--sandbox"]
-        if config.get("unrestricted_shell"):
+        if role["access"] == "execute" and config.get("unrestricted_shell"):
             args += ["--dangerously-skip-permissions"]
-    # Restricted roles: deny rules on the skill folders (and, for a sandboxed executor,
-    # proceed-in-sandbox) as session-only settings.
+    # Restricted roles: deny rules on the skill folders (plus proceed-in-sandbox for a
+    # sandboxed shell, and no project writes for a read role) as session-only settings.
     from council_workspace import cwd_for
     places = {Path(config["cwd"]), Path(cwd_for(config.get("workspace_record"), role) or config["cwd"])}
     project_skills = [p / sub for p in sorted(places) for sub in (".agents/skills", ".agent/skills")]
-    settings = json.dumps(restricted_settings(role["access"], bool(config.get("unrestricted_shell")), project_skills),
+    read_only = sorted(places) + ([run_dir] if run_dir is not None else [])
+    settings = json.dumps(restricted_settings(role["access"], bool(config.get("unrestricted_shell")),
+                                              project_skills, read_only),
                           separators=(",", ":"), sort_keys=True)
     if run_dir is not None:
         # A private file keeps the user's own permission rules off the process command line
         # (agy 1.5.12 accepts a --settings file path; verified live).
         path = run_dir / f"settings-{role['id']}.json"
-        from council_common import atomic_write
         atomic_write(path, settings)
         settings = str(path)
     args += ["--settings", settings]
     return args
 
 
-VERIFY_PROMPT = """SELF-VERIFICATION TURN. Your previous answer does not reach the host until you finish this turn.
-Treat your previous answer as a draft written by someone else, not as fact.
-1. List every consequential claim you made and every change you made.
-2. Re-check each one against live evidence now: re-read the cited files and lines, inspect the
-   actual diff, and re-run the relevant tests or commands. Do not rely on memory of earlier output.
-3. Use your own harness to try to refute your most consequential claims: invoke subagents and brief
-   them with the claim and its evidence only, not your conclusion, and ask them to find what is wrong.
-4. Before accepting any refutation, check that the defect it cites actually exists; reviewers can
-   invent problems.
-5. Fix what is wrong where the Intent Capsule allows changes, and re-run the checks; if it forbids
-   edits, correct your report instead. Retract what you cannot support, and repeat the check until
-   it finds nothing new.
-6. Be honest: an acknowledged error or an openly unverified claim is better than a false claim of
-   correctness.
-Then write your complete final report. It replaces your previous answer, so include everything the
-host needs: findings with exact evidence (paths/lines or commands and observed results), changed files,
-checks actually run and their results, what you verified, what you corrected or retracted in this turn,
-what remains unverified, risks, and unknowns."""
+VERIFY_PROMPT = """SELF-VERIFICATION TURN. The host has not seen your previous answer. Read that draft from {draft}
+instead of relying on memory: this conversation may have been compacted.
+1. Pick the claims and edits, usually one to three, that would change what the host does if they were wrong.
+2. Settle each with new evidence: run the test or command, or re-read the source and the actual diff. Thinking
+   it over again is not evidence.
+3. For the most consequential one, start one fresh subagent. Give it the question, the constraints and where the
+   evidence is, not your answer. Do your own check meanwhile, and do not poll it or set timers.
+4. Before you accept an objection, confirm that what it cites exists. Fix or retract what is wrong, keep what is
+   supported, and stay within the original limits on edits. One pass is enough.
+Then write the complete report again, on its own and without progress notes; it replaces the draft. Say what you
+corrected only where the draft really said it, and keep any claim you could not settle marked as such."""
 
 
 def staged_files(run_dir: Path | None) -> list[str]:
@@ -139,8 +133,9 @@ def prompt_for(role: dict, context: str, *, cwd: Path | None = None,
         "full": ("Full access: you may read and edit any file, run any command, and use the network and web "
                  "search without approval prompts. Other workers in this council may edit the same worktree "
                  "concurrently; re-read files before editing and keep changes scoped to your deliverable."),
-        "read": ("Read-only investigation. No file writes, shell execution, browser actuation, MCP calls, or "
-                 "skills (skill files are blocked for this role)."),
+        "read": ("Read-only investigation. Use your shell to list and search files, read git history, and run checks. "
+                 "It is sandboxed: no network, and the workspace and run directory cannot be written, so put scratch "
+                 "files in a temporary directory. No project edits, browser, MCP calls, or skills."),
         "write": ("You are the only restricted file writer in this council; full-access workers, if any, may also "
                   "edit files. Shell execution and skills are unavailable."),
         "execute": ("You are the only restricted writer/executor in this council; full-access workers, if any, may "
@@ -148,7 +143,7 @@ def prompt_for(role: dict, context: str, *, cwd: Path | None = None,
     }[role["access"]]
     lens = "\n".join(role["instruction"])
     harness = ("Use your full agy harness (subagents, workflows, your MCP servers) as the task needs, but do not "
-               "change your model or contact sibling council workers; your self-verification turn follows."
+               "change your model or contact sibling council workers."
                if role["access"] == "full" else
                "Do not spawn subagents, change your model, expand permissions, or contact sibling workers.")
     paths_block = ""
@@ -197,15 +192,22 @@ def prompt_for(role: dict, context: str, *, cwd: Path | None = None,
     return f"""You are a task-specific worker in a Claude Code orchestrated Antigravity Council.
 Role: {role['label']} ({role['id']})
 {access}
-The user requirements in the Intent Capsule are authoritative. Host conclusions are
-claims to verify against current evidence, not facts to accept. Prior turns are
-background; this brief and live evidence control the present task.
+The Intent Capsule sets the goal, the scope and what you may do. Facts stated in it or in the brief are claims,
+whoever states them, the user included: a cause, a number, "nothing uses this". Check the ones your answer rests
+on against the files or by running something, and say plainly when one is wrong. Prior turns are background.
+Work toward the user's goal, not toward agreeing or disagreeing with the host. If the requested or planned step
+would miss that goal, do harm, or is more than it needs, say what not to do and the smallest thing that would do.
+"This is right" and "no change is needed" are complete answers.
+Change files only when the request or your role calls for a change, and only after you have seen the fault
+yourself. Otherwise leave them alone and answer.
 {harness}
 Do not commit, push, deploy, publish, or mutate external services unless the capsule asks for it. Do not ask questions in this noninteractive
 run; mark unresolved decisions as unknowns. A blocked check is a coverage gap.
-Finish with findings, exact evidence (paths/lines or commands and observed results),
-changed files, checks actually run, risks, and unknowns. Say 'nothing material' when
-appropriate. The host reconciles evidence, never votes. Thoroughness beats speed.
+Report the decision first, with the evidence that decides it. Give every claim or question the context lists its
+own verdict: holds, fails, or not settled. Where something that matters stays unsettled, name the check that would
+settle it, the access it needs, and what each result would mean. Back findings with paths and lines, or commands
+and their observed output, and mark what you did not run as untested. Then list changed files, checks actually
+run, and remaining risks. The host reconciles evidence, never votes.
 {paths_block}
 ROLE INSTRUCTION
 {lens}
@@ -298,7 +300,8 @@ async def run_attempt(binary: str, role: dict, context: str, config: dict, sid: 
                                         source=Path(config["cwd"]),
                                         mode=(config.get("workspace_record") or {}).get("mode", "live")))]
     if turns > 1:
-        payloads.append(user_message(VERIFY_PROMPT))
+        draft_file = log_dir / f"{role['id']}.{attempt_number}.draft.md"
+        payloads.append(user_message(VERIFY_PROMPT.format(draft=draft_file)))
     command = argv_for(binary, role, config, sid, run_dir)
     provider_check()
     check_profiles(root, [role])
@@ -356,9 +359,9 @@ async def run_attempt(binary: str, role: dict, context: str, config: dict, sid: 
                     turn_settled.clear()
                 last = stream.results[-1] if len(stream.results) >= index else None
                 # Never continue a stream that ended or failed its audit.
-                if (stdout_closed or stream.init is None or last is None or last.get("status") != "SUCCESS" or last.get("error")
-                        or not str(last.get("response") or "").strip()):
+                if stdout_closed or stream.init is None or last is None or shortfall(last):
                     break
+                atomic_write(draft_file, last["response"])
                 stream.prompts_sent += 1
                 update(role["id"], phase="self-verifying")
                 proc.stdin.write(payload)
@@ -404,6 +407,8 @@ async def run_attempt(binary: str, role: dict, context: str, config: dict, sid: 
         out.returncode = proc.returncode
         if not out.error:
             ok, error = stream.outcome(proc.returncode)
+            if ok and len(stream.results) < turns:
+                ok, error = False, "stream ended before the self-verification turn could run"
             if not ok:
                 out.error = error
                 out.failure_class = classify(error + "\n" + out.stderr,
@@ -482,7 +487,8 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     with contextlib.suppress(FileNotFoundError):
                         spath.unlink()
                 # The conversation never started, so even a full role has done nothing yet.
-                if count < 2 and sid and attempt.failure_class == "stale-session" and not stream.unsafe_to_replay:
+                if (count < 2 and sid and attempt.failure_class == "stale-session" and not stream.unsafe_to_replay
+                        and all(shortfall(r) for r in stream.results)):
                     sid = None
                     with contextlib.suppress(FileNotFoundError):
                         spath.unlink()
@@ -494,10 +500,11 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     continue
                 # Exception: a read-only worker that wandered outside the granted
                 # directories gets its turn killed by headless mode with an empty
-                # response. Its profile has only read/search tools, so replaying it
-                # cannot repeat a side effect even though tool steps were observed.
+                # response. Reading again is harmless, but a command may have written
+                # temporary files, so an attempt that ran one is not replayed.
                 # Retry once fresh with an explicit path-denial note.
                 if (count < 2 and role["access"] == "read" and attempt.failure_class == "permission"
+                        and not stream.ran_command
                         and attempt.error == "empty terminal response"):
                     if sid:
                         warnings.append("permission retry started a fresh conversation; prior continuity lost")
@@ -512,16 +519,13 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
             verify = turns_for(role, config) > 1
             draft = results[0].get("response", "") if verify and results else None
             response = result.get("response", "")
-            def usable(item: dict) -> bool:
-                return bool(item.get("status") == "SUCCESS" and not item.get("error")
-                            and str(item.get("response") or "").strip())
-            verified = bool(verify and len(results) >= 2 and usable(results[1]))
+            verified = bool(verify and len(results) >= 2 and not shortfall(results[1]))
             if verify and not succeeded:
                 if verified:
                     response = results[1].get("response", "")
                     warnings.append("verification turn completed, but the attempt failed afterwards; "
                                     "the response is the verified final report")
-                elif results and usable(results[0]):
+                elif results and not shortfall(results[0]):
                     response = draft or ""
                     warnings.append("verification turn did not complete; the response is the unverified first-turn draft")
             new_id = attempt.stream.conversation_id
@@ -557,10 +561,10 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     # completed | failed (turn one was usable, the check was not) | not-run (turn one
                     # failed, so no check was sent) | off (--no-verify-turn) | None (restricted role)
                     "verification_turn": ("completed" if verified else
-                                          ("failed" if results and usable(results[0]) else "not-run") if verify else
+                                          ("failed" if results and not shortfall(results[0]) else "not-run") if verify else
                                           "off" if role["access"] == "full" else None),
                     "verification_turn_completed": verified,
-                    "turns_completed": sum(r.get("status") == "SUCCESS" for r in results),
+                    "turns_completed": sum(not shortfall(r) for r in results),
                     "draft_response": draft if verify else None,
                     "failure_class": attempt.failure_class, "warnings": warnings,
                     "tool_errors": attempt.stream.tool_errors,
@@ -601,8 +605,7 @@ async def fleet(binary: str, roles: list[dict], context: str, config: dict,
             # Keep a finished turn-one draft when the cancel lands during the verification turn.
             stream = live.get("stream")
             first = stream.results[0] if stream is not None and stream.results else None
-            if (first and first.get("status") == "SUCCESS" and not first.get("error")
-                    and str(first.get("response") or "").strip()):
+            if first and not shortfall(first):
                 result.update(response=first["response"], draft_response=first["response"],
                               verification_turn="failed" if turns_for(role, config) > 1 else None,
                               verification_turn_completed=False, turns_completed=1,
@@ -614,7 +617,6 @@ async def fleet(binary: str, roles: list[dict], context: str, config: dict,
                       "failure_class": "runtime", "response": ""}
         # A reply is durable before its completion event is published.
         write_json(run_dir / "replies" / f"{role['id']}.json", result)
-        from council_common import atomic_write
         atomic_write(run_dir / "replies" / f"{role['id']}.md", render_role(result))
         update(role["id"], phase="settled", ok=result["ok"], process=None)
         event("role_completed", role_id=role["id"], ok=result["ok"], reply=f"replies/{role['id']}.md")
