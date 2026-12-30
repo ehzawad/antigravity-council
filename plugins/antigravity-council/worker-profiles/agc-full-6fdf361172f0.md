@@ -1,9 +1,10 @@
 ---
-name: agc-full-7a01e9b77a7c
+name: agc-full-6fdf361172f0
 description: Full-access Antigravity Council worker; the host supplies its task-specific role.
 tools:
   - command_status
   - define_subagent
+  - edit_file
   - find_by_name
   - grep_search
   - invoke_subagent
@@ -12,17 +13,16 @@ tools:
   - manage_task
   - multi_replace_file_content
   - notebook_edit
+  - read_file
   - read_url_content
-  - replace_file_content
   - run_command
   - run_workflow
   - schedule
   - search_web
   - send_command_input
   - send_message
-  - view_file
   - wait
-  - write_to_file
+  - write_file
 mainAgent: true
 subagent: false
 model: inherit

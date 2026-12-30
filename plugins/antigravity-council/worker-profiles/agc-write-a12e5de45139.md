@@ -1,14 +1,14 @@
 ---
-name: agc-write-91558a374436
+name: agc-write-a12e5de45139
 description: Capability-restricted Antigravity Council worker; the host supplies its task-specific role.
 tools:
+  - edit_file
   - find_by_name
   - grep_search
   - list_dir
   - multi_replace_file_content
-  - replace_file_content
-  - view_file
-  - write_to_file
+  - read_file
+  - write_file
 mainAgent: true
 subagent: false
 model: inherit

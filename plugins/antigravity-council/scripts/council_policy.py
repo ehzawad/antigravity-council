@@ -15,8 +15,8 @@ from council_common import CouncilError, digest, private_dir, regular_file
 PROFILE_DIR = Path(__file__).resolve().parent.parent / "worker-profiles"
 # Names must exist in the installed agy tool registry: an unknown name makes the
 # CLI refuse to construct the executor ("tool ... not found in registry").
-READ_TOOLS = {"view_file", "grep_search", "list_dir", "find_by_name"}
-WRITE_TOOLS = READ_TOOLS | {"write_to_file", "replace_file_content", "multi_replace_file_content"}
+READ_TOOLS = {"read_file", "grep_search", "list_dir", "find_by_name"}
+WRITE_TOOLS = READ_TOOLS | {"write_file", "edit_file", "multi_replace_file_content"}
 EXECUTE_TOOLS = WRITE_TOOLS | {"run_command"}
 # Full access (the default): every role edits, runs commands, searches the web, and
 # uses agy's own harness: subagents, workflows, and scheduling. Each name is one agy
@@ -83,12 +83,6 @@ def restricted_settings(access: str, unrestricted_shell: bool, project_skills: l
     return settings
 # These infrastructure tools do not add a file/command/browser/MCP execution surface.
 INFRA_TOOLS = {"ask_permission", "notify_user"}
-# agy 1.5.x exposes profile tools to the model under new names and reports those names
-# in its step events, though its registry and profiles keep the old ones. Each entry is
-# observed, never a guess (1.5.12, 2026-11-20: read_file and write_file in live step
-# events; edit_file in the model-visible tool list). For restricted roles an unknown
-# step name stays a breach, because init.tools doesn't list everything that runs.
-STEP_TOOL_NAMES = {"read_file": "view_file", "write_file": "write_to_file", "edit_file": "replace_file_content"}
 
 
 def profile_content(access: str) -> str:

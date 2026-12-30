@@ -1,15 +1,15 @@
 ---
-name: agc-execute-70e52c3e3680
+name: agc-execute-288cd65cfb04
 description: Capability-restricted Antigravity Council worker; the host supplies its task-specific role.
 tools:
+  - edit_file
   - find_by_name
   - grep_search
   - list_dir
   - multi_replace_file_content
-  - replace_file_content
+  - read_file
   - run_command
-  - view_file
-  - write_to_file
+  - write_file
 mainAgent: true
 subagent: false
 model: inherit

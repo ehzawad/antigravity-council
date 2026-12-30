@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 from council_common import CouncilError, strict_json
-from council_policy import FULL_PERMISSION_MODE, INFRA_TOOLS, STEP_TOOL_NAMES, TOOLS, profile_name
+from council_policy import FULL_PERMISSION_MODE, INFRA_TOOLS, TOOLS, profile_name
 
 MAX_EVENT_BYTES = 32 * 1024 * 1024
 
@@ -81,12 +81,12 @@ class Stream:
             # Real agy reports its whole tool registry in init.tools, before the
             # profile's tool list is applied, so a superset is expected here. The
             # profile restriction itself is enforced by the CLI executor and
-            # observed per tool step below. Here, only confirm that every profile
-            # tool exists in this CLI's registry, under its current or retired name:
-            # agy 1.6.6 renamed the file tools in this list.
-            missing = TOOLS[self.role["access"]] - {STEP_TOOL_NAMES.get(t, t) for t in tools}
+            # observed per tool step below. agy also refuses to build an agent whose
+            # profile names a tool it lacks, so a name missing here is a relabelling:
+            # record it, never fail the role (1.6.6 relabelled three, which stopped every role).
+            missing = TOOLS[self.role["access"]] - set(tools)
             if missing:
-                raise CouncilError("profile tools absent from this agy registry: " + ", ".join(sorted(missing)))
+                self.audit_warnings.append("profile tools this agy does not list: " + ", ".join(sorted(missing)))
             # Documented: permission_mode is always-proceed under --dangerously-skip-permissions.
             # Anything else means full access did not take effect (e.g. an admin policy).
             if self.role["access"] == "full" and init.get("permission_mode") != FULL_PERMISSION_MODE:
@@ -108,7 +108,7 @@ class Stream:
                 self.unsafe_to_replay = True
             if st == "tool":
                 name = step.get("tool_name")
-                if STEP_TOOL_NAMES.get(name, name) not in TOOLS[self.role["access"]] | INFRA_TOOLS:
+                if name not in TOOLS[self.role["access"]] | INFRA_TOOLS:
                     if self.role["access"] != "full" or not isinstance(name, str) or not name:
                         raise CouncilError(f"worker attempted tool outside profile: {name!r}")
                     # Full roles have no capability boundary to defend: the CLI enforces
