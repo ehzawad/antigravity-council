@@ -156,8 +156,8 @@ def check(run_dir: Path, *, refresh: bool = False) -> dict:
         raise CouncilError("a role sets effort but this agy does not advertise --effort")
     if any(r["access"] in {"write", "execute"} for r in roles) and "--mode" not in flags:
         raise CouncilError("installed CLI does not advertise --mode for authorized writers")
-    if any(r["access"] == "execute" for r in roles) and "--sandbox" not in flags:
-        raise CouncilError("execute roles require the documented --sandbox flag")
+    if any(r["access"] in {"read", "execute"} for r in roles) and "--sandbox" not in flags:
+        raise CouncilError("read and execute roles require the documented --sandbox flag")
     if any(r["access"] != "full" for r in roles) and "--settings" not in flags:
         raise CouncilError("restricted roles need --settings (skill deny rules; a sandboxed executor's commands)")
     if config["unrestricted_shell"] and "--dangerously-skip-permissions" not in flags:

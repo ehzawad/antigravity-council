@@ -25,16 +25,20 @@ def shortfall(result: dict) -> str:
     return "" if isinstance(text, str) and text.strip() else "empty terminal response"
 
 
-def without_chatter(response: str, messages: list[str]) -> str:
-    """Drop short progress notes that precede the report.
+# Observed openings: "Waiting for the two audit subagents ...", "Received the report from
+# X; waiting for Y ...", "I have launched an adversarial review ...". Anything else stays.
+CHATTER = re.compile(r"(?:still )?waiting\b|(?:received\b|both\b)[^\n]*\bwaiting for\b|(?:i have|i've) (?:launched|started)\b", re.I | re.S)
 
-    agy joins every message of a turn into the response, so a report used to open with
-    lines such as "Waiting for the subagents". Only leading messages under 300 characters
-    go, and only while a longer one follows; the raw log keeps everything.
+
+def without_chatter(response: str, messages: list[str]) -> str:
+    """Drop the progress notes that precede a report.
+
+    agy joins every message of a turn into the response. Only short leading messages that
+    read as waiting notes go, and only while another message follows; the raw log keeps all.
     """
     if "".join(messages).strip() != response.strip():
         return response
-    while len(messages) > 1 and len(messages[0]) < 300 and max(map(len, messages[1:])) >= 300:
+    while len(messages) > 1 and len(messages[0]) < 300 and CHATTER.match(messages[0].strip()):
         messages = messages[1:]
     return "".join(messages).strip()
 
@@ -53,6 +57,7 @@ class Stream:
     messages: dict = field(default_factory=dict)  # this turn's agent messages by step
     conversation_id: str | None = None
     unsafe_to_replay: bool = False
+    ran_command: bool = False
     tool_errors: list[str] = field(default_factory=list)
     audit_warnings: list[str] = field(default_factory=list)
     events: int = 0
@@ -140,6 +145,7 @@ class Stream:
                 self.unsafe_to_replay = True
             if st == "tool":
                 name = step.get("tool_name")
+                self.ran_command = self.ran_command or name == "run_command"
                 if name not in TOOLS[self.role["access"]] | INFRA_TOOLS:
                     if self.role["access"] != "full" or not isinstance(name, str) or not name:
                         raise CouncilError(f"worker attempted tool outside profile: {name!r}")

@@ -487,7 +487,8 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     with contextlib.suppress(FileNotFoundError):
                         spath.unlink()
                 # The conversation never started, so even a full role has done nothing yet.
-                if count < 2 and sid and attempt.failure_class == "stale-session" and not stream.unsafe_to_replay:
+                if (count < 2 and sid and attempt.failure_class == "stale-session" and not stream.unsafe_to_replay
+                        and all(shortfall(r) for r in stream.results)):
                     sid = None
                     with contextlib.suppress(FileNotFoundError):
                         spath.unlink()
@@ -499,10 +500,11 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                     continue
                 # Exception: a read-only worker that wandered outside the granted
                 # directories gets its turn killed by headless mode with an empty
-                # response. It cannot write to the project or reach the network, so replaying
-                # it cannot repeat a side effect even though tool steps were observed.
+                # response. Reading again is harmless, but a command may have written
+                # temporary files, so an attempt that ran one is not replayed.
                 # Retry once fresh with an explicit path-denial note.
                 if (count < 2 and role["access"] == "read" and attempt.failure_class == "permission"
+                        and not stream.ran_command
                         and attempt.error == "empty terminal response"):
                     if sid:
                         warnings.append("permission retry started a fresh conversation; prior continuity lost")
@@ -562,7 +564,7 @@ async def execute_role(binary: str, role: dict, context: str, config: dict,
                                           ("failed" if results and not shortfall(results[0]) else "not-run") if verify else
                                           "off" if role["access"] == "full" else None),
                     "verification_turn_completed": verified,
-                    "turns_completed": sum(r.get("status") == "SUCCESS" for r in results),
+                    "turns_completed": sum(not shortfall(r) for r in results),
                     "draft_response": draft if verify else None,
                     "failure_class": attempt.failure_class, "warnings": warnings,
                     "tool_errors": attempt.stream.tool_errors,
@@ -603,8 +605,7 @@ async def fleet(binary: str, roles: list[dict], context: str, config: dict,
             # Keep a finished turn-one draft when the cancel lands during the verification turn.
             stream = live.get("stream")
             first = stream.results[0] if stream is not None and stream.results else None
-            if (first and first.get("status") == "SUCCESS" and not first.get("error")
-                    and str(first.get("response") or "").strip()):
+            if first and not shortfall(first):
                 result.update(response=first["response"], draft_response=first["response"],
                               verification_turn="failed" if turns_for(role, config) > 1 else None,
                               verification_turn_completed=False, turns_completed=1,
