@@ -82,8 +82,9 @@ class Stream:
             # profile's tool list is applied, so a superset is expected here. The
             # profile restriction itself is enforced by the CLI executor and
             # observed per tool step below. Here, only confirm that every profile
-            # tool exists in this CLI's registry.
-            missing = TOOLS[self.role["access"]] - set(tools)
+            # tool exists in this CLI's registry, under its current or retired name:
+            # agy 1.6.6 renamed the file tools in this list.
+            missing = TOOLS[self.role["access"]] - {STEP_TOOL_NAMES.get(t, t) for t in tools}
             if missing:
                 raise CouncilError("profile tools absent from this agy registry: " + ", ".join(sorted(missing)))
             # Documented: permission_mode is always-proceed under --dangerously-skip-permissions.
