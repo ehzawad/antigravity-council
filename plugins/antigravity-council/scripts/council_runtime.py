@@ -406,6 +406,8 @@ async def run_attempt(binary: str, role: dict, context: str, config: dict, sid: 
         out.returncode = proc.returncode
         if not out.error:
             ok, error = stream.outcome(proc.returncode)
+            if ok and len(stream.results) < turns:
+                ok, error = False, "stream ended before the self-verification turn could run"
             if not ok:
                 out.error = error
                 out.failure_class = classify(error + "\n" + out.stderr,
