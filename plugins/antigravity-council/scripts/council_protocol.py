@@ -25,6 +25,20 @@ def shortfall(result: dict) -> str:
     return "" if isinstance(text, str) and text.strip() else "empty terminal response"
 
 
+def without_chatter(response: str, messages: list[str]) -> str:
+    """Drop short progress notes that precede the report.
+
+    agy joins every message of a turn into the response, so a report used to open with
+    lines such as "Waiting for the subagents". Only leading messages under 300 characters
+    go, and only while a longer one follows; the raw log keeps everything.
+    """
+    if "".join(messages).strip() != response.strip():
+        return response
+    while len(messages) > 1 and len(messages[0]) < 300 and max(map(len, messages[1:])) >= 300:
+        messages = messages[1:]
+    return "".join(messages).strip()
+
+
 @dataclass
 class Stream:
     role: dict
@@ -36,6 +50,7 @@ class Stream:
     # before it sends a full role's self-verification turn on the same stream.
     prompts_sent: int = 1
     inputs_since_result: int = 0
+    messages: dict = field(default_factory=dict)  # this turn's agent messages by step
     conversation_id: str | None = None
     unsafe_to_replay: bool = False
     tool_errors: list[str] = field(default_factory=list)
@@ -118,6 +133,9 @@ class Stream:
                 raise CouncilError("step_update before the next turn's user_input")
             if st == "user_input":
                 self.inputs_since_result += 1
+            if st == "agent_response" and isinstance(step.get("text_delta"), str):
+                key = step.get("step_index")
+                self.messages[key] = self.messages.get(key, "") + step["text_delta"]
             if st not in {"user_input", "agent_response", "checkpoint", "unknown"}:
                 self.unsafe_to_replay = True
             if st == "tool":
@@ -162,6 +180,10 @@ class Stream:
                 turns, before = result.get("num_turns"), previous.get("num_turns")
                 if isinstance(turns, int) and isinstance(before, int) and turns <= before:
                     raise CouncilError("later turn's result does not advance num_turns")
+            if isinstance(result.get("response"), str):
+                texts = [t for t in self.messages.values() if t.strip()]
+                result["response"] = without_chatter(result["response"], texts)
+            self.messages = {}
             self.result = result
             self.results.append(result)
             self.inputs_since_result = 0
