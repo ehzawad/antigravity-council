@@ -37,6 +37,8 @@ Or just ask, for example:
 
 ## What workers can do
 
+Full access is the default in every project. Say "reconcile with Antigravity Council" and the workers get it, with nothing to set up or approve. For less, add "read-only" to your request.
+
 | Access | Edit files | Run commands | Network |
 |---|---|---|---|
 | **full** (default) | yes | yes | yes |
@@ -44,7 +46,7 @@ Or just ask, for example:
 | **write** | yes | no | no |
 | **execute** | yes | sandboxed | no |
 
-Ask for "read-only workers", for example, to get less than full access.
+Full access is what workers can do, not what they must do: they are told to edit only when the task calls for it. For `write` or `execute`, ask for a restricted writer or executor.
 
 > [!WARNING]
 > Full access means your account's privileges with no approval prompts. It is not a sandbox: use an isolated machine for code you don't trust. Workers are told not to commit, push or deploy unless you asked for it. Whatever they read goes to the model provider.
