@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 (2026-12-31)
+
+- The plugin no longer ships copies of the worker profiles. `setup` generates the real ones, which are unchanged.
+- The README is shorter and has diagrams. The details are in the skill's reference files.
+
 ## 1.2.0 (2026-12-31)
 
 Run `setup` once after updating: all four worker profiles changed.

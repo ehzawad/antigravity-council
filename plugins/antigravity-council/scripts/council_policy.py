@@ -12,7 +12,6 @@ from pathlib import Path
 
 from council_common import CouncilError, digest, private_dir, regular_file
 
-PROFILE_DIR = Path(__file__).resolve().parent.parent / "worker-profiles"
 # Names must exist in the installed agy tool registry: an unknown name makes the
 # CLI refuse to construct the executor ("tool ... not found in registry").
 # agy accepts the three search tools but no longer hands them to a worker: read roles made

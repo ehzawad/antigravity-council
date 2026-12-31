@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 300" role="img" aria-labelledby="t d">
+  <title id="t">How a council works</title>
+  <desc id="d">You ask Claude. Claude briefs workers, which work in a separate copy of your project, each answering and then checking itself. They return evidence, objections and edits. Claude checks them and gives you one answer and the reviewed changes.</desc>
+  <style>
+    .bg{fill:#fff;stroke:#d1d9e0}.box{fill:#f6f8fa;stroke:#818b98}.host{fill:#ddf4ff;stroke:#0969da}.copy{fill:none;stroke:#818b98;stroke-dasharray:6 5}
+    .line{fill:none;stroke:#59636e;stroke-width:1.6}.tip{fill:#59636e}
+    text{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;font-size:13px;fill:#59636e;text-anchor:middle}.h{font-size:17px;font-weight:600;fill:#1f2328}
+    @media (prefers-color-scheme:dark){.bg{fill:#0d1117;stroke:#3d444d}.box{fill:#151b23;stroke:#656c76}.host{fill:#121d2f;stroke:#4493f8}.copy{stroke:#656c76}.line{stroke:#9198a1}.tip{fill:#9198a1}text{fill:#9198a1}.h{fill:#f0f6fc}}
+  </style>
+  <defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path class="tip" d="M0 0 8 4 0 8z"/></marker></defs>
+  <rect class="bg" x=".5" y=".5" width="799" height="299" rx="12"/>
+  <rect class="box" x="20" y="90" width="130" height="120" rx="8"/>
+  <text class="h" x="85" y="146">You</text><text x="85" y="170">your project</text>
+  <rect class="host" x="270" y="70" width="170" height="160" rx="8"/>
+  <text class="h" x="355" y="110">Claude</text><text x="355" y="140">plans the roles</text><text x="355" y="164">checks the evidence</text><text x="355" y="188">reviews the changes</text>
+  <rect class="copy" x="560" y="28" width="220" height="244" rx="10"/>
+  <text x="670" y="52">separate copy of your project</text>
+  <rect class="box" x="576" y="68" width="188" height="88" rx="8"/>
+  <text class="h" x="670" y="96">Worker A</text><text x="670" y="118">a model you choose</text><text x="670" y="138">answers, then checks itself</text>
+  <rect class="box" x="576" y="170" width="188" height="88" rx="8"/>
+  <text class="h" x="670" y="198">Worker B</text><text x="670" y="220">another model</text><text x="670" y="240">answers, then checks itself</text>
+  <path class="line" d="M150 125H269" marker-end="url(#a)"/><text x="209" y="114">your request</text>
+  <path class="line" d="M270 175H151" marker-end="url(#a)"/><text x="211" y="196">one answer,</text><text x="211" y="213">reviewed changes</text>
+  <path class="line" d="M440 125H559" marker-end="url(#a)"/><text x="499" y="97">brief and claims</text><text x="499" y="114">to check</text>
+  <path class="line" d="M560 175H441" marker-end="url(#a)"/><text x="501" y="196">evidence,</text><text x="501" y="213">objections, edits</text>
+</svg>
